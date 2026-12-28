@@ -1,5 +1,5 @@
-// Isi nilai dari Project Settings > API di Supabase. Jangan gunakan service_role key.
+const QR_CONFIG = window.KSR_QR_CONFIG || {};
 window.KSR_SUPABASE_CONFIG = {
-  url: '',
-  anonKey: ''
+  url: QR_CONFIG.supabaseUrl || '',
+  anonKey: QR_CONFIG.publishableKey || ''
 };

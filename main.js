@@ -54,12 +54,16 @@ function grp(ed = true) {
 }
 
 const QR_POLL_INTERVAL_MS = 2000;
+const PENDING_ORDER_KEY = 'ksr_pending_order_v1';
 const qrSetupInFlight = new Set();
 const qrSetupErrors = new Map();
 const qrPaymentStatuses = new Map();
 const qrPollErrors = new Map();
 const qrPollsInFlight = new Set();
+const customerOrderSyncs = new Set();
+const customerOrderSyncErrors = new Map();
 let activeQrOrderNo = '', qrPollTimer = null, qrCountdownTimer = null, qrServerOffsetMs = 0;
+let orderSubmitInFlight = false;
 
 function qrClient() { return window.KSR_QR && window.KSR_QR.client; }
 function qrConfigError() {
@@ -72,7 +76,7 @@ function qrPaymentUrl(id) {
   url.searchParams.set('id', id);
   return url.href;
 }
-function createQrPaymentId() {
+function createSecureUuid() {
   if (window.crypto && window.crypto.randomUUID) return window.crypto.randomUUID();
   if (!window.crypto || !window.crypto.getRandomValues) throw new Error('Browser tidak mendukung pembuatan ID pembayaran yang aman.');
   const bytes = window.crypto.getRandomValues(new Uint8Array(16));
@@ -81,6 +85,7 @@ function createQrPaymentId() {
   const hex = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('');
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
+function createQrPaymentId() { return createSecureUuid(); }
 function qrRemainingMs(order) {
   const expiry = Date.parse(order.qrExpiresAt || '');
   return Number.isFinite(expiry) ? Math.max(0, expiry - (Date.now() + qrServerOffsetMs)) : null;
@@ -198,12 +203,56 @@ function markOrderPaid(order, paymentMethod) {
   order.parts.forEach(part => { part.st = 1; });
   return true;
 }
+async function syncCustomerOrder(orderNo) {
+  if (customerOrderSyncs.has(orderNo)) return false;
+  DB = load();
+  const currentOrder = DB.orders.find(entry => entry.no == orderNo);
+  const client = qrClient();
+  if (!currentOrder || !currentOrder.buyerToken || !client) return false;
+
+  customerOrderSyncs.add(orderNo);
+  try {
+    const { data, error } = await client.rpc('get_customer_order', {
+      p_order_no: orderNo,
+      p_buyer_token: currentOrder.buyerToken
+    });
+    if (error) throw error;
+    if (!data) throw new Error('Pesanan tidak ditemukan di Supabase.');
+
+    DB = load();
+    const localOrder = DB.orders.find(entry => entry.no == orderNo);
+    if (!localOrder) throw new Error('Pesanan tidak ditemukan di penyimpanan lokal.');
+    Object.assign(localOrder, normalizeCloudOrder(data));
+    save();
+    customerOrderSyncErrors.delete(orderNo);
+    return true;
+  } catch (e) {
+    console.error('Gagal memperbarui status pesanan dari Supabase.', e);
+    customerOrderSyncErrors.set(orderNo, 'Tidak dapat memuat status terbaru dari server. Akan mencoba lagi otomatis.');
+    return false;
+  } finally {
+    customerOrderSyncs.delete(orderNo);
+  }
+}
 async function applyQrPaymentOnce(orderNo) {
-  const apply = () => {
+  const apply = async () => {
     DB = load();
     const order = DB.orders.find(entry => entry.no == orderNo);
     if (!order) throw new Error('Pesanan tidak ditemukan di penyimpanan lokal.');
-    if (!order.paid) {
+    if (order.buyerToken) {
+      const client = qrClient();
+      if (!client || !order.qrPaymentId) throw new Error('Data pembayaran QR pesanan tidak lengkap.');
+      const { data, error } = await client.rpc('settle_qr_demo_order', {
+        p_order_no: order.no,
+        p_buyer_token: order.buyerToken,
+        p_payment_id: order.qrPaymentId
+      });
+      if (error) throw error;
+      if (data !== true) throw new Error('Supabase belum mengonfirmasi pembayaran pesanan.');
+      if (!await syncCustomerOrder(orderNo)) {
+        throw new Error(customerOrderSyncErrors.get(orderNo) || 'Status pesanan belum dapat disinkronkan.');
+      }
+    } else if (!order.paid) {
       markOrderPaid(order, 'QR Code');
       save();
     }
@@ -211,7 +260,7 @@ async function applyQrPaymentOnce(orderNo) {
   if (navigator.locks && navigator.locks.request) {
     await navigator.locks.request(`ksr-qr-payment-${orderNo}`, apply);
   } else {
-    apply();
+    await apply();
   }
   DB = load();
   if (!DB.orders.some(entry => entry.no == orderNo && entry.paid)) {
@@ -301,7 +350,7 @@ const P = {
   cart: () => !cart.length ? `<div class="container py-5 text-center"><h4>Keranjang kosong</h4><button class="btn btn-maroon" onclick="nav('home')">Mulai Pesan</button></div>`
     : `<div class="container py-4 cart-page"><h3>Keranjang</h3>${hasUnavailableCartItems() ? '<div class="alert alert-warning">Ada menu Habis di keranjang. Hapus menu tersebut untuk melanjutkan checkout.</div>' : ''}${grp()}<div class="cart-checkout-bar"><div class="d-flex justify-content-between fs-5 fw-bold cart-total-row"><span>Total</span><span>${rp(total())}</span></div><button class="btn btn-maroon w-100" onclick="nav('checkout')" ${hasUnavailableCartItems() ? 'disabled' : ''}>Lanjut Checkout</button></div></div>`,
 
-  checkout: () => `<div class="container py-4"><h3>Checkout</h3><div class="card p-3 mb-3"><div class="btn-group mb-3">${['Dine In', 'Take Away'].map(t => `<button class="btn ${CK.type == t ? 'btn-maroon' : 'btn-outline-secondary'}" onclick="CK.type='${t}';render()">${t}</button>`).join('')}</div>${CK.type == 'Dine In' ? `<input class="form-control" placeholder="Nama pelanggan" value="${esc(CK.name)}" oninput="CK.name=this.value">` : `<input class="form-control mb-2" placeholder="Nama pelanggan" value="${esc(CK.name)}" oninput="CK.name=this.value"><input class="form-control" placeholder="Nomor telepon" value="${esc(CK.phone)}" oninput="CK.phone=this.value">`}</div>${grp(false)}<div class="card p-3 mb-3"><div class="d-flex justify-content-between"><span>Subtotal</span><span>${rp(total())}</span></div><div class="d-flex justify-content-between fw-bold fs-5"><span>Total</span><span>${rp(total())}</span></div></div><button class="btn btn-maroon w-100" onclick="mkOrder()">Lanjut ke Pembayaran</button></div>`,
+  checkout: () => `<div class="container py-4"><h3>Checkout</h3><div class="card p-3 mb-3"><div class="btn-group mb-3">${['Dine In', 'Take Away'].map(t => `<button class="btn ${CK.type == t ? 'btn-maroon' : 'btn-outline-secondary'}" onclick="CK.type='${t}';render()">${t}</button>`).join('')}</div>${CK.type == 'Dine In' ? `<input class="form-control" placeholder="Nama pelanggan" value="${esc(CK.name)}" oninput="CK.name=this.value">` : `<input class="form-control mb-2" placeholder="Nama pelanggan" value="${esc(CK.name)}" oninput="CK.name=this.value"><input class="form-control" placeholder="Nomor telepon" value="${esc(CK.phone)}" oninput="CK.phone=this.value">`}</div>${grp(false)}<div class="card p-3 mb-3"><div class="d-flex justify-content-between"><span>Subtotal</span><span>${rp(total())}</span></div><div class="d-flex justify-content-between fw-bold fs-5"><span>Total</span><span>${rp(total())}</span></div></div><div id="order-submit-error" class="alert alert-danger" role="alert" hidden></div><button id="order-submit-button" class="btn btn-maroon w-100" onclick="mkOrder()">Lanjut ke Pembayaran</button></div>`,
 
   pay: () => {
     const o = DB.orders.find(x => x.no == V.a);
@@ -319,7 +368,7 @@ const P = {
   },
 
   status: () => { const o = DB.orders.find(x => x.no == (V.a || mine[mine.length - 1])); if (!o) return '<div class="container py-5 text-center">Belum ada pesanan.</div>'; const s = stOf(o);
-    return `<div class="container py-4"><h3>Status Pesanan ${o.no}</h3>${!o.paid && o.pay == 'Tunai ke kasir' ? `<div class="alert alert-warning">Silakan selesaikan pembayaran tunai di kasir.<button class="btn btn-sm btn-maroon d-block mt-2" onclick="confirmPayment('${o.no}')">Saya sudah bayar di kasir</button></div>` : ''}<div class="card p-3 mb-3 text-center">Nomor antrean<div class="display-4 fw-bold price">${o.queue || '—'}</div><div class="small text-muted">${o.paid ? `Estimasi siap pukul ${etaOf(o)}` : 'Estimasi tersedia setelah pembayaran dikonfirmasi.'}</div></div><div class="card p-3 mb-3">${orderTracker(s)}</div>${o.parts.map(p => { const stage = o.paid ? p.st : 0; return `<div class="card p-2 mb-2 status-tenant-card"><div class="status-tenant-heading"><b>${esc(tname(p.tid))}</b><span class="badge ${stageBadgeClass(stage)}">${STAGES[stage]}</span></div>${tenantProgress(stage)}<small class="tenant-items">${p.items.map(i => i.qty + '× ' + esc(i.name)).join(', ')}</small></div>`; }).join('')}<p class="small text-muted">Halaman ini diperbarui otomatis saat tenant mengubah status.</p></div>`; },
+    return `<div class="container py-4"><h3>Status Pesanan ${o.no}</h3>${customerOrderSyncErrors.has(o.no) ? `<div class="alert alert-warning">${esc(customerOrderSyncErrors.get(o.no))}</div>` : ''}${!o.paid && o.pay == 'Tunai ke kasir' ? `<div class="alert alert-warning">Silakan selesaikan pembayaran tunai di kasir.<button class="btn btn-sm btn-maroon d-block mt-2" onclick="confirmPayment('${o.no}')">Saya sudah bayar di kasir</button></div>` : ''}<div class="card p-3 mb-3 text-center">Nomor antrean<div class="display-4 fw-bold price">${o.queue || '—'}</div><div class="small text-muted">${o.paid ? `Estimasi siap pukul ${etaOf(o)}` : 'Estimasi tersedia setelah pembayaran dikonfirmasi.'}</div></div><div class="card p-3 mb-3">${orderTracker(s)}</div>${o.parts.map(p => { const stage = o.paid ? p.st : 0; return `<div class="card p-2 mb-2 status-tenant-card"><div class="status-tenant-heading"><b>${esc(tname(p.tid))}</b><span class="badge ${stageBadgeClass(stage)}">${STAGES[stage]}</span></div>${tenantProgress(stage)}<small class="tenant-items">${p.items.map(i => i.qty + '× ' + esc(i.name)).join(', ')}</small></div>`; }).join('')}<p class="small text-muted">Halaman ini diperbarui otomatis saat tenant mengubah status.</p></div>`; },
 
   hist: () => `<div class="container py-4"><h3>Riwayat Pesanan</h3>${mine.length ? [...mine].reverse().map(n => DB.orders.find(x => x.no == n)).filter(Boolean).map(o => `<div class="card p-3 mb-2"><div class="d-flex justify-content-between"><b>${o.no}</b><span class="badge ${stageBadgeClass(stOf(o))}">${STAGES[stOf(o)]}</span></div><small>${o.date} · ${o.pay || 'Belum bayar'}</small><div class="small">${o.parts.map(p => esc(tname(p.tid)) + ': ' + p.items.map(i => i.qty + '× ' + esc(i.name)).join(', ')).join('<br>')}</div><div class="d-flex justify-content-between mt-2"><b class="price">${rp(o.total)}</b><button class="btn btn-sm btn-maroon" onclick="nav('${o.paid ? 'status' : 'pay'}','${o.no}')">${o.paid ? 'Detail' : 'Bayar'}</button></div></div>`).join('') : '<p>Belum ada riwayat.</p>'}</div>`
 };
@@ -387,44 +436,167 @@ function qty(i, d) {
 }
 function del(i) { cart.splice(i, 1); sc(); render(); }
 
-function mkOrder() {
+function pendingOrderFor(payload) {
+  let pending = null;
+  const saved = localStorage.getItem(PENDING_ORDER_KEY);
+  if (saved) {
+    try {
+      pending = JSON.parse(saved);
+    } catch (e) {
+      throw new Error('Draf pesanan tersimpan rusak. Hapus hanya data ksr_pending_order_v1 lalu coba lagi.');
+    }
+  }
+  if (pending && JSON.stringify(pending.payload) == JSON.stringify(payload)
+    && pending.clientOrderId && pending.buyerToken) return pending;
+
+  pending = {
+    clientOrderId: createSecureUuid(),
+    buyerToken: createSecureUuid(),
+    payload
+  };
+  localStorage.setItem(PENDING_ORDER_KEY, JSON.stringify(pending));
+  return pending;
+}
+async function mkOrder() {
+  if (orderSubmitInFlight) return;
+  const feedback = $('#order-submit-error');
+  const button = $('#order-submit-button');
+  if (feedback) { feedback.hidden = true; feedback.textContent = ''; }
   if (CK.type == 'Dine In' ? !CK.name.trim() : !(CK.name.trim() && CK.phone.trim())) return alert('Lengkapi data pemesanan.');
-  DB = load(); const parts = {};
+  if (!cart.length) return alert('Keranjang kosong.');
+  const client = qrClient();
+  if (!client) {
+    if (feedback) {
+      feedback.textContent = qrConfigError();
+      feedback.hidden = false;
+    }
+    return;
+  }
+
+  DB = load();
+  const groupedParts = {};
   for (const c of cart) {
     const m = item(c.tid, c.mid);
     if (!m) return alert('Menu tidak ditemukan.');
     if (!m.available) return alert(m.name + ': menu sedang Habis dan tidak dapat dipesan.');
-    (parts[c.tid] = parts[c.tid] || { tid: c.tid, st: 0, items: [] }).items.push({
+    (groupedParts[c.tid] = groupedParts[c.tid] || { tid: c.tid, st: 0, items: [] }).items.push({
       mid: c.mid, name: m.name, price: m.price, qty: c.qty, opt: c.opt, note: c.note
     });
   }
-  const o = { no: 'KSR-' + (1001 + DB.orders.length), date: new Date().toLocaleString('id-ID'), cust: { ...CK }, total: total(), paid: false, pay: '', queue: '', parts: Object.values(parts) };
-  DB.orders.push(o); save(); mine.push(o.no); localStorage.setItem('ksr_mine', JSON.stringify(mine)); nav('pay', o.no);
+
+  const payload = { customer: { ...CK }, total: total(), parts: Object.values(groupedParts) };
+  orderSubmitInFlight = true;
+  if (button) { button.disabled = true; button.textContent = 'Mengirim pesanan...'; }
+  try {
+    const pending = pendingOrderFor(payload);
+    const { data, error } = await client.rpc('create_customer_order', {
+      p_client_order_id: pending.clientOrderId,
+      p_buyer_token: pending.buyerToken,
+      p_customer: payload.customer,
+      p_total: payload.total,
+      p_parts: payload.parts
+    });
+    if (error) throw error;
+    const created = Array.isArray(data) ? data[0] : data;
+    if (!created || !created.order_no || !created.order_id) {
+      throw new Error('Supabase tidak mengembalikan nomor pesanan.');
+    }
+
+    const order = {
+      id: created.order_id,
+      clientOrderId: pending.clientOrderId,
+      buyerToken: pending.buyerToken,
+      no: created.order_no,
+      date: new Date(created.created_at || Date.now()).toLocaleString('id-ID'),
+      cust: payload.customer,
+      total: payload.total,
+      paid: false,
+      pay: '',
+      queue: '',
+      parts: payload.parts
+    };
+    DB = load();
+    if (!DB.orders.some(entry => entry.no == order.no)) {
+      DB.orders.push(order);
+      save();
+    }
+    mine = JSON.parse(localStorage.getItem('ksr_mine') || '[]');
+    if (!mine.includes(order.no)) mine.push(order.no);
+    localStorage.setItem('ksr_mine', JSON.stringify(mine));
+    localStorage.removeItem(PENDING_ORDER_KEY);
+    nav('pay', order.no);
+  } catch (e) {
+    console.error('Gagal mengirim pesanan ke Supabase.', e);
+    if (feedback) {
+      feedback.textContent = `Gagal mengirim pesanan: ${e.message || 'Periksa koneksi Supabase lalu coba lagi.'}`;
+      feedback.hidden = false;
+    } else {
+      alert(`Gagal mengirim pesanan: ${e.message || 'Periksa koneksi Supabase lalu coba lagi.'}`);
+    }
+  } finally {
+    orderSubmitInFlight = false;
+    if (button) { button.disabled = false; button.textContent = 'Lanjut ke Pembayaran'; }
+  }
 }
-function selectCash(no) {
+async function selectCash(no) {
   DB = load();
   const o = DB.orders.find(x => x.no == no);
   if (!o) return alert('Pesanan tidak ditemukan.');
   const unavailableMenu = !o.paid && unavailableMenuInOrder(o);
   if (unavailableMenu) return alert(`Menu ${unavailableMenu} sudah Habis. Pembayaran pesanan ini tidak dapat dilanjutkan.`);
+  if (o.buyerToken) {
+    const client = qrClient();
+    if (!client) return alert(qrConfigError());
+    try {
+      const { data, error } = await client.rpc('select_cash_order', {
+        p_order_no: no,
+        p_buyer_token: o.buyerToken
+      });
+      if (error) throw error;
+      if (data !== true) return alert('Pembayaran tunai tidak dapat dipilih untuk pesanan ini.');
+    } catch (e) {
+      return alert(`Gagal memilih pembayaran tunai: ${e.message || 'periksa koneksi Supabase.'}`);
+    }
+  }
   o.pay = 'Tunai ke kasir';
   save();
   nav('status', no);
 }
-function confirmPayment(no) {
+async function confirmPayment(no) {
   DB = load();
   const o = DB.orders.find(x => x.no == no);
   if (!o) return alert('Pesanan tidak ditemukan.');
   if (!o.paid) {
     const unavailableMenu = unavailableMenuInOrder(o);
     if (unavailableMenu) return alert(`Menu ${unavailableMenu} sudah Habis. Pembayaran pesanan ini tidak dapat dilanjutkan.`);
-    markOrderPaid(o, o.pay == 'Tunai ke kasir' ? 'Tunai ke kasir' : 'QR Code');
+    if (o.buyerToken) {
+      const client = qrClient();
+      if (!client) return alert(qrConfigError());
+      try {
+        const { data, error } = await client.rpc('confirm_cash_order', {
+          p_order_no: no,
+          p_buyer_token: o.buyerToken
+        });
+        if (error) throw error;
+        if (data !== true) return alert('Supabase tidak mengonfirmasi pembayaran tunai.');
+        await syncCustomerOrder(no);
+        DB = load();
+      } catch (e) {
+        return alert(`Gagal mengonfirmasi pembayaran tunai: ${e.message || 'periksa koneksi Supabase.'}`);
+      }
+    } else {
+      markOrderPaid(o, o.pay == 'Tunai ke kasir' ? 'Tunai ke kasir' : 'QR Code');
+    }
   }
   save(); cart = []; sc(); nav('status', no);
 }
 
 setInterval(() => {
-  if (V.v == 'status') render();
+  if (V.v == 'status') {
+    const orderNo = V.a || mine[mine.length - 1];
+    if (orderNo) syncCustomerOrder(orderNo).finally(() => { if (V.v == 'status') render(); });
+    else render();
+  }
 }, 2000);
 render();
 

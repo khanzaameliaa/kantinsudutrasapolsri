@@ -19,7 +19,10 @@ window.KSR_QR_CONFIG = {
       const url = new URL(config.supabaseUrl);
       if (url.protocol != 'https:') throw new Error('URL proyek Supabase harus menggunakan HTTPS.');
       client = window.supabase.createClient(url.href, config.publishableKey, {
-        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }
+        auth: {
+          persistSession: false, autoRefreshToken: false, detectSessionInUrl: false,
+          storageKey: 'ksr-qr-demo-auth'
+        }
       });
     } catch (e) {
       error = e.message || 'Konfigurasi Supabase tidak valid.';

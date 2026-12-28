@@ -143,4 +143,18 @@ function tenantProgress(active) {
 const etaOf = o => o.estimatedReadyAt
   ? new Date(o.estimatedReadyAt).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
   : `sekitar ${ETA_MINUTES} menit`;
+function normalizeCloudOrder(order) {
+  const createdAt = new Date(order.date);
+  return {
+    ...order,
+    date: Number.isNaN(createdAt.getTime()) ? String(order.date || '') : createdAt.toLocaleString('id-ID'),
+    paidAt: order.paidAt || null,
+    estimatedReadyAt: order.estimatedReadyAt || null,
+    parts: (order.parts || []).map(part => ({
+      ...part,
+      st: Number(part.st),
+      items: Array.isArray(part.items) ? part.items : []
+    }))
+  };
+}
 
