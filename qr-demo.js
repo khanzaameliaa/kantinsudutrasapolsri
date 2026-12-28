@@ -2,13 +2,30 @@ const paymentId = new URLSearchParams(window.location.search).get('id');
 const resultBox = document.querySelector('#qr-demo-result');
 const title = document.querySelector('#qr-demo-title');
 const message = document.querySelector('#qr-demo-message');
+const successIcon = document.querySelector('#qr-demo-success-icon');
+const paidLabel = document.querySelector('#qr-demo-paid-label');
+const thanks = document.querySelector('#qr-demo-thanks');
 const retryButton = document.querySelector('#qr-demo-retry');
 
 function showResult(titleText, messageText, variant, canRetry = false) {
   resultBox.className = `alert alert-${variant} mb-3`;
   title.textContent = titleText;
   message.textContent = messageText;
+  message.hidden = false;
+  successIcon.hidden = true;
+  paidLabel.hidden = true;
+  thanks.hidden = true;
   retryButton.hidden = !canRetry;
+}
+
+function showPaidResult() {
+  resultBox.className = 'alert alert-success mb-3 text-center';
+  title.textContent = 'Pembayaran Berhasil';
+  message.hidden = true;
+  successIcon.hidden = false;
+  paidLabel.hidden = false;
+  thanks.hidden = false;
+  retryButton.hidden = true;
 }
 
 async function scanPayment() {
@@ -36,7 +53,7 @@ async function scanPayment() {
     }
 
     if (payment.payment_status == 'paid') {
-      showResult('Pembayaran berhasil · Lunas', 'Ini pembayaran demo. Tidak ada uang yang ditarik.', 'success');
+      showPaidResult();
     } else if (payment.payment_status == 'expired') {
       showResult('QR kedaluwarsa', 'Waktu pembayaran sudah habis. Minta pemesan membuat pesanan baru.', 'warning');
     } else if (payment.payment_status == 'pending') {
