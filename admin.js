@@ -28,6 +28,7 @@ function previewPhoto(input) {
   if (!image) {
     image = document.createElement('img');
     image.alt = '';
+    image.loading = 'lazy';
     image.onerror = () => image.remove();
     preview.appendChild(image);
   }

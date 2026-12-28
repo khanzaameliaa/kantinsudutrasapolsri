@@ -127,7 +127,7 @@ function photoPath(value, id) {
 }
 const ph = (o, c = '') => {
   const src = photoPath(o.img, o.id);
-  return `<div class="ph ${c}"><span>${esc(o.name.slice(0, 2).toUpperCase())}</span>${src ? `<img src="${esc(src)}" alt="" onerror="this.remove()">` : ''}</div>`;
+  return `<div class="ph ${c}"><span>${esc(o.name.slice(0, 2).toUpperCase())}</span>${src ? `<img src="${esc(src)}" alt="" loading="lazy" onerror="this.remove()">` : ''}</div>`;
 };
 const stOf = o => o.paid ? Math.min(...o.parts.map(p => p.st)) : 0;
 const stageBadgeClass = stage => ['bg-warning text-dark', 'bg-success', 'bg-primary', 'bg-warning text-dark', 'bg-info text-dark', 'bg-success'][Math.max(0, Math.min(STAGES.length - 1, Number(stage) || 0))];
