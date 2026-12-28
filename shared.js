@@ -17,6 +17,7 @@ function catalogMenu(id, items, version, previousMenu = []) {
     const [name, price, desc, opt] = s.split('|');
     const previous = previousMenu.find(m => m.id == prefix + i)
       || previousMenu.find(m => m.name.trim().toLocaleLowerCase() == name.trim().toLocaleLowerCase());
+    const defaultImage = (window.KSR_CATALOG.menuImages[id] || {})[name];
     return {
       id: prefix + i, name, price: +price, desc, opt: opt || '',
       available: previous && typeof previous.available == 'boolean'
@@ -24,7 +25,7 @@ function catalogMenu(id, items, version, previousMenu = []) {
         : previous && Object.prototype.hasOwnProperty.call(previous, 'stock')
           ? Number(previous.stock) !== 0
           : window.KSR_CATALOG.availableByDefault,
-      img: previous ? previous.img : ''
+      img: previous && previous.img ? previous.img : defaultImage ? `img/${defaultImage}` : ''
     };
   });
 }
@@ -33,7 +34,7 @@ function seed() {
   return {
     catalogVersion: CATALOG_VERSION, seq: 0, orders: [],
     tenants: D.map(([id, name, m]) => ({
-      id, name, img: '',
+      id, name, img: window.KSR_CATALOG.tenantImages[id] ? `img/${window.KSR_CATALOG.tenantImages[id]}` : '',
       menu: catalogMenu(id, m, MENU_VERSIONS[id] || 1)
     }))
   };
@@ -71,7 +72,17 @@ function load() {
         updated = true;
       });
       d.tenants.forEach(tenant => {
+        const defaultTenantImage = window.KSR_CATALOG.tenantImages[tenant.id];
+        if (!String(tenant.img || '').trim() && defaultTenantImage) {
+          tenant.img = `img/${defaultTenantImage}`;
+          updated = true;
+        }
         (tenant.menu || []).forEach(menu => {
+          const defaultMenuImage = (window.KSR_CATALOG.menuImages[tenant.id] || {})[menu.name];
+          if (!String(menu.img || '').trim() && defaultMenuImage) {
+            menu.img = `img/${defaultMenuImage}`;
+            updated = true;
+          }
           if (typeof menu.available == 'boolean') return;
           menu.available = Object.prototype.hasOwnProperty.call(menu, 'stock')
             ? Number(menu.stock) !== 0
